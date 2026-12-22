@@ -19,7 +19,7 @@ export async function frontDeskSummary(actor: Actor, propertyId: string, request
   const property = await prisma.property.findUnique({ where: { id: propertyId }, select: { id: true, name: true } });
   if (!property) throw notFound('Property');
 
-  const [arrivals, departures, staying, rooms, roomTypes, tonight] = await Promise.all([
+  const [arrivals, departures, staying, rooms, roomTypes, tonight, overbooked] = await Promise.all([
     arrivalsOn(propertyId, day),
     departuresOn(propertyId, day),
     inHouse(propertyId),
@@ -35,6 +35,7 @@ export async function frontDeskSummary(actor: Actor, propertyId: string, request
     }),
     prisma.roomType.findMany({ where: { propertyId, isActive: true }, select: { id: true, name: true, totalRooms: true } }),
     occupancyForNight(propertyId, day),
+    overbookedNights(propertyId, day),
   ]);
 
   const arrivalsDue = arrivals.filter((b) => b.status !== 'CHECKED_IN');
@@ -54,6 +55,20 @@ export async function frontDeskSummary(actor: Actor, propertyId: string, request
       title: `${barred.length} guest${barred.length > 1 ? 's' : ''} on your Do Not Rent list ${barred.length > 1 ? 'have' : 'has'} a booking`,
       detail: barred.map((b) => `${b.guest.name} (${b.code}): ${b.doNotRent!.reason}`).join(' · '),
       command: `show reservation ${barred[0].code}`,
+    });
+  }
+  // More rooms sold than the hotel has, usually an OTA booking that arrived after the last room went (OTAs have
+  // already confirmed the guest, so HotelOne records it). Staff need to move someone before they arrive.
+  for (const o of overbooked) {
+    alerts.push({
+      id: `overbooked-${o.roomTypeId}`,
+      tone: 'danger',
+      title: `${o.name} is overbooked on ${o.nights.length} night${o.nights.length > 1 ? 's' : ''}`,
+      detail: `${o.nights
+        .slice(0, 5)
+        .map((n) => `${formatDay(n.date)}: ${n.sold} sold, ${o.total} rooms`)
+        .join(' · ')}${o.nights.length > 5 ? ' · and more' : ''}. Upgrade, move or relocate a guest before they arrive.`,
+      command: `show ${o.name} bookings on ${o.nights[0].date}`,
     });
   }
   const overdue = departuresDue.filter((b) => b.checkOut < day);
@@ -194,4 +209,41 @@ export async function occupancyForActor(actor: Actor, propertyId: string, from: 
   requirePermission(actor, 'frontdesk.view');
   assertPropertyAccess(actor, propertyId);
   return occupancySeries(propertyId, from, to);
+}
+
+/** How far ahead the front desk is warned about overbooked nights. */
+export const OVERBOOKING_LOOKAHEAD_NIGHTS = 30;
+
+/** Room types with more rooms sold than they have on any night from `day` over the lookahead. */
+export async function overbookedNights(
+  propertyId: string,
+  day: ISODate
+): Promise<{ roomTypeId: string; name: string; total: number; nights: { date: ISODate; sold: number }[] }[]> {
+  const end = addDaysISO(day, OVERBOOKING_LOOKAHEAD_NIGHTS);
+  const [types, bookings] = await Promise.all([
+    prisma.roomType.findMany({ where: { propertyId, isActive: true }, select: { id: true, name: true, totalRooms: true } }),
+    prisma.booking.findMany({
+      where: {
+        propertyId,
+        status: { in: [...OCCUPYING_STATUSES] },
+        checkIn: { lt: atNoonUTC(end) },
+        checkOut: { gt: atNoonUTC(day) },
+      },
+      select: { roomTypeId: true, checkIn: true, checkOut: true, rooms: true },
+    }),
+  ]);
+  const nights = eachNight(day, end);
+  const out = [];
+  for (const t of types) {
+    const sold: Record<string, number> = {};
+    for (const b of bookings) {
+      if (b.roomTypeId !== t.id) continue;
+      const bIn = toISODate(b.checkIn);
+      const bOut = toISODate(b.checkOut);
+      for (const n of nights) if (n >= bIn && n < bOut) sold[n] = (sold[n] ?? 0) + (b.rooms || 1);
+    }
+    const over = nights.filter((n) => (sold[n] ?? 0) > t.totalRooms).map((n) => ({ date: n, sold: sold[n] }));
+    if (over.length) out.push({ roomTypeId: t.id, name: t.name, total: t.totalRooms, nights: over });
+  }
+  return out;
 }

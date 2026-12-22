@@ -4,7 +4,8 @@ import { prisma } from '@/lib/prisma';
 import { isDemoEmail } from '@/config/product';
 import { badRequest, conflict, DomainError } from '@/server/errors';
 import { hashPassword, passwordProblem } from '@/server/auth/passwords';
-import { handleRoute, json, parseJson } from '@/server/http';
+import { clientIp, handleRoute, json, parseJson } from '@/server/http';
+import { consumeRateLimit } from '@/server/concierge/rateLimit';
 import { VOICES } from '@/server/voice/live';
 import { toE164 } from '@/lib/phone';
 import { currencyOrDefault } from '@/lib/currency';
@@ -89,6 +90,14 @@ export const POST = handleRoute(async (request: NextRequest) => {
   }
   const problem = passwordProblem(body.account.password, { email: body.account.email, name: body.account.firstName });
   if (problem) throw badRequest(`Password: ${problem}`);
+  // One network can't use up the hourly cap above and block every real sign-up. Counted only once the form is valid,
+  // so someone fixing a typo isn't locked out.
+  const ip = clientIp(request);
+  if (ip !== 'unknown') {
+    const busy = 'Too many hotels were set up from this network recently. Please try again later, or contact us if you’re setting up several hotels.';
+    await consumeRateLimit(`onboarding:ip-hour:${ip}`, Number(process.env.ONBOARDING_MAX_PER_IP_HOUR || 3), 3600_000, busy);
+    await consumeRateLimit(`onboarding:ip-day:${ip}`, Number(process.env.ONBOARDING_MAX_PER_IP_DAY || 10), 24 * 3600_000, busy);
+  }
   const passwordHash = await hashPassword(body.account.password);
   // Default booking page address, e.g. oceanview-resort.hotelone.site
   const subdomain = await findAvailableSubdomain(body.property.name);

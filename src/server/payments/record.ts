@@ -18,6 +18,7 @@ import { bookingPaymentStatus, fromCents, refundPlan, toCents } from '@/lib/paym
 import { toDateString } from '@/lib/date-utils';
 import { sendBookingConfirmation } from '../email';
 import { nightlyInventory } from '../services/inventory';
+import { serializable } from '../services/serializable';
 import { refundShares, reservationAccount } from '../services/mappers';
 import { PAYMENT_CURRENCY } from './config';
 
@@ -233,25 +234,29 @@ export async function recordPaymentSucceeded(paymentIntentId: string, opts_: { a
   // Read the lines again: the hold may have been released while this payment was being recorded.
   const expired = (await paymentLines(booking)).filter((l) => l.status === 'CANCELLED' && l.paymentStatus === 'EXPIRED');
   if (expired.length) {
-    let free = true;
-    for (const l of expired) {
-      const inv = await nightlyInventory(prisma, l.roomTypeId, toDateString(l.checkIn), toDateString(l.checkOut), { excludeBookingId: l.id });
-      if (inv.minAvailable < l.rooms) free = false;
-    }
-    const note = free
-      ? `Confirmed · ${shown(amountCents)}${forReservation} arrived after the hold expired and the rooms were still free`
-      : `${shown(amountCents)}${forReservation} arrived after the hold expired and ${expired.length > 1 ? 'not all the rooms are free' : 'the rooms are gone'}. Refund this payment`;
-    for (const l of expired) {
-      await prisma.booking.update({
-        where: { id: l.id },
-        data: {
-          paymentStatus,
-          stripePaymentIntentId: intent.id,
-          ...(free ? { status: 'CONFIRMED', expiresAt: null } : {}),
-          statusHistory: { create: { status: free ? 'CONFIRMED' : 'CANCELLED', notes: note } },
-        },
-      });
-    }
+    // The check and the reinstatement share one serializable transaction (see serializable.ts), so a guest booking
+    // the same rooms in that second can't be given them too.
+    await serializable(async (tx) => {
+      let free = true;
+      for (const l of expired) {
+        const inv = await nightlyInventory(tx, l.roomTypeId, toDateString(l.checkIn), toDateString(l.checkOut), { excludeBookingId: l.id });
+        if (inv.minAvailable < l.rooms) free = false;
+      }
+      const note = free
+        ? `Confirmed · ${shown(amountCents)}${forReservation} arrived after the hold expired and the rooms were still free`
+        : `${shown(amountCents)}${forReservation} arrived after the hold expired and ${expired.length > 1 ? 'not all the rooms are free' : 'the rooms are gone'}. Refund this payment`;
+      for (const l of expired) {
+        await tx.booking.update({
+          where: { id: l.id },
+          data: {
+            paymentStatus,
+            stripePaymentIntentId: intent.id,
+            ...(free ? { status: 'CONFIRMED', expiresAt: null } : {}),
+            statusHistory: { create: { status: free ? 'CONFIRMED' : 'CANCELLED', notes: note } },
+          },
+        });
+      }
+    });
     return;
   }
 
