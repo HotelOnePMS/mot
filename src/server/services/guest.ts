@@ -18,6 +18,7 @@ import { scheduleInventorySync } from '../channels/sync';
 import { recordAudit } from './audit';
 import { localeOf } from './hotels';
 import { nightlyInventory, quoteStay } from './inventory';
+import { serializable } from './serializable';
 
 const POLICY_HOUR = 15; // 3 PM hotel time, the day before arrival
 
@@ -154,44 +155,49 @@ export async function changeOwnStayDates(actor: Actor, bookingId: string, input:
     throw badRequest('The hotel has adjusted the price of this stay, so it can’t be shortened online. Please contact the hotel.');
   }
 
-  const inv = await nightlyInventory(prisma, booking.roomTypeId, newIn, newOut, { excludeBookingId: booking.id });
-  if (inv.minAvailable < booking.rooms) {
-    const full = Object.entries(inv.soldByNight)
-      .filter(([, sold]) => inv.total - sold < booking.rooms)
-      .map(([d]) => formatDay(d));
-    throw conflict(`${booking.roomType.name} isn’t available on ${full.join(', ')}. Try different dates.`);
-  }
-  // Keep the assigned room only if it's still free for the new nights.
-  let keepRoom = !!booking.roomId;
-  if (booking.roomId) {
-    const clash = await prisma.booking.findFirst({
-      where: {
-        roomId: booking.roomId,
-        id: { not: booking.id },
-        status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-        checkIn: { lt: atNoonUTC(newOut) },
-        checkOut: { gt: atNoonUTC(newIn) },
+  // The check and the move share one serializable transaction (see serializable.ts): two changes in the same second
+  // can't both take the last room on the new nights.
+  const { updated, quote } = await serializable(async (tx) => {
+    const inv = await nightlyInventory(tx, booking.roomTypeId, newIn, newOut, { excludeBookingId: booking.id });
+    if (inv.minAvailable < booking.rooms) {
+      const full = Object.entries(inv.soldByNight)
+        .filter(([, sold]) => inv.total - sold < booking.rooms)
+        .map(([d]) => formatDay(d));
+      throw conflict(`${booking.roomType.name} isn’t available on ${full.join(', ')}. Try different dates.`);
+    }
+    // Keep the assigned room only if it's still free for the new nights.
+    let keepRoom = !!booking.roomId;
+    if (booking.roomId) {
+      const clash = await tx.booking.findFirst({
+        where: {
+          roomId: booking.roomId,
+          id: { not: booking.id },
+          status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
+          checkIn: { lt: atNoonUTC(newOut) },
+          checkOut: { gt: atNoonUTC(newIn) },
+        },
+        select: { id: true },
+      });
+      keepRoom = !clash;
+      if (!keepRoom && inHouse) throw conflict('Your room is booked after your current check-out. Please ask the front desk about extending.');
+    }
+    const quote = await quoteStay(tx, { roomTypeId: booking.roomTypeId, checkIn: newIn, checkOut: newOut, rooms: booking.rooms, guests: booking.guests });
+    const updated = await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        checkIn: atNoonUTC(newIn),
+        checkOut: atNoonUTC(newOut),
+        totalPrice: quote.total,
+        currency: quote.currency,
+        subtotalPrice: quote.subtotal,
+        charges: quote.charges.length ? (quote.charges as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+        ...(keepRoom ? {} : { roomId: null }),
+        statusHistory: {
+          create: { status: booking.status, notes: `Dates changed ${formatDay(oldIn)}–${formatDay(oldOut)} → ${formatDay(newIn)}–${formatDay(newOut)} (new total ${money(quote.total, { currency: quote.currency })})` },
+        },
       },
-      select: { id: true },
     });
-    keepRoom = !clash;
-    if (!keepRoom && inHouse) throw conflict('Your room is booked after your current check-out. Please ask the front desk about extending.');
-  }
-  const quote = await quoteStay(prisma, { roomTypeId: booking.roomTypeId, checkIn: newIn, checkOut: newOut, rooms: booking.rooms, guests: booking.guests });
-  const updated = await prisma.booking.update({
-    where: { id: booking.id },
-    data: {
-      checkIn: atNoonUTC(newIn),
-      checkOut: atNoonUTC(newOut),
-      totalPrice: quote.total,
-      currency: quote.currency,
-      subtotalPrice: quote.subtotal,
-      charges: quote.charges.length ? (quote.charges as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
-      ...(keepRoom ? {} : { roomId: null }),
-      statusHistory: {
-        create: { status: booking.status, notes: `Dates changed ${formatDay(oldIn)}–${formatDay(oldOut)} → ${formatDay(newIn)}–${formatDay(newOut)} (new total ${money(quote.total, { currency: quote.currency })})` },
-      },
-    },
+    return { updated, quote };
   });
   // Both the nights given up and the nights taken change on the OTAs.
   scheduleInventorySync(booking.roomTypeId, newIn < oldIn ? newIn : oldIn, newOut > oldOut ? newOut : oldOut);

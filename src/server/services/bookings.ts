@@ -20,6 +20,7 @@ import { scheduleInventorySync } from '../channels/sync';
 import { recordAudit, type OpContext } from './audit';
 import { localeOf, todayAt } from './hotels';
 import { nightlyInventory, quoteStay } from './inventory';
+import { serializable } from './serializable';
 import { attachDoNotRent } from './doNotRent';
 import { bookingInclude, floorNumber, toBookingSummary, type BookingWithRelations } from './mappers';
 
@@ -539,12 +540,15 @@ export async function transitionBooking(
     effects.push('Room assignment released');
   }
 
-  if (to === 'CONFIRMED' && (from === 'CANCELLED' || from === 'NO_SHOW')) {
-    const inv = await nightlyInventory(prisma, booking.roomTypeId, toISODate(booking.checkIn), toISODate(booking.checkOut), { excludeBookingId: booking.id });
-    if (inv.minAvailable < booking.rooms) throw conflict('Not enough rooms are free to reinstate this reservation.');
-  }
+  // Reinstating takes rooms back: the check and the write share one serializable transaction (see serializable.ts),
+  // so a guest booking the last room in the same second can't end up sharing it.
+  const reinstating = to === 'CONFIRMED' && (from === 'CANCELLED' || from === 'NO_SHOW');
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const work = async (tx: Prisma.TransactionClient) => {
+    if (reinstating) {
+      const inv = await nightlyInventory(tx, booking.roomTypeId, toISODate(booking.checkIn), toISODate(booking.checkOut), { excludeBookingId: booking.id });
+      if (inv.minAvailable < booking.rooms) throw conflict('Not enough rooms are free to reinstate this reservation.');
+    }
     // Only from the status we checked: a double tap or an agent plan running at the same moment can't apply it twice.
     const b = await tx.booking.update({ where: { id: booking.id, status: from }, data, include: bookingInclude }).catch((e: unknown) => {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') throw conflict('This reservation was just changed by someone else. Reload and try again.');
@@ -574,7 +578,8 @@ export async function transitionBooking(
       }
     }
     return b;
-  });
+  };
+  const updated = reinstating ? await serializable(work) : await prisma.$transaction(work);
 
   // Cancellations, no-shows, reinstatements and early departures change what OTAs can sell.
   const occupying = (s: BookingStatus) => !['CANCELLED', 'NO_SHOW'].includes(s);

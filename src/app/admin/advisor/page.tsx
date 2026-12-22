@@ -89,6 +89,16 @@ const markdownComponents: Components = {
       {children}
     </a>
   ),
+  // Never load images from the reply: a link planted in data the advisor read (a guest note, an OTA message) would
+  // load by itself and could carry figures out in its address. A plain link only opens if someone clicks it.
+  img: ({ alt, src }) =>
+    typeof src === 'string' && /^https:\/\//i.test(src) ? (
+      <a href={src} target="_blank" rel="noopener noreferrer nofollow" className="text-primary underline">
+        {alt?.trim() || 'Image link'}
+      </a>
+    ) : (
+      <span>{alt?.trim() || ''}</span>
+    ),
   blockquote: ({ children }) => <blockquote className="mb-3 border-l-4 border-border pl-3 text-muted-foreground">{children}</blockquote>,
   code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 text-[0.85em]">{children}</code>,
   hr: () => <hr className="my-4 border-border" />,

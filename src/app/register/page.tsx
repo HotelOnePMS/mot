@@ -12,7 +12,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Field } from '@/components/ui/label';
 import { Callout } from '@/components/ui/primitives';
-import { PublicDemoNote } from '@/components/guest/PublicDemoNote';
 import { destinationFor, loginUrl, safeCallback } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { LABELS } from '@/config/copy';
@@ -97,7 +96,6 @@ function RegisterForm() {
       <p className="text-2xs font-semibold uppercase tracking-[0.18em] text-primary">For travellers</p>
       <h1 className="mt-2 font-display text-3xl font-medium tracking-tight sm:text-[2rem]">Create your traveller account</h1>
       <p className="mt-2 text-sm leading-relaxed text-muted-foreground">Manage bookings, change dates and check in faster next time.</p>
-      <PublicDemoNote className="mt-4" />
       <Callout tone="neutral" icon={Building2} className="mt-4 py-2.5">
         Running a hotel?{' '}
         <Link href="/onboarding" className={textLink}>

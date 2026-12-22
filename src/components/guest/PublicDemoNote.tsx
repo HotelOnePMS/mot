@@ -1,9 +1,12 @@
 import { TriangleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-/** Public demo: the staff logins are shared, so guests shouldn't enter real details. */
-export function PublicDemoNote({ className }: { className?: string }) {
-  if (process.env.NEXT_PUBLIC_DEMO_MODE !== 'true') return null;
+/**
+ * Public demo: the staff logins are shared, so guests of a demo hotel shouldn't enter real details.
+ * Only on demo hotels: a real hotel's guests never see it, even while the demo runs on the same site.
+ */
+export function PublicDemoNote({ className, demoHotel }: { className?: string; demoHotel: boolean | undefined }) {
+  if (process.env.NEXT_PUBLIC_DEMO_MODE !== 'true' || !demoHotel) return null;
   return (
     <p
       role="note"

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { requireStaff, type Actor } from '@/server/authz';
+import { consumeAiTurn } from '@/server/ai-limits';
 import { errorResponse, handleRoute, json } from '@/server/http';
 import { AdvisorError, runAdvisorTurn, type AdvisorEvent, type ChatTurn } from '@/lib/business-agent/agent';
 import { PortfolioData, resolvePortfolioScope, type PortfolioScope } from '@/lib/business-agent/portfolio-data';
@@ -62,6 +63,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: body.error.issues[0]?.message ?? 'Invalid request' }, { status: 400 });
     }
     history = body.data.messages;
+    // Each turn calls a paid model: limit turns per person (src/server/ai-limits.ts).
+    await consumeAiTurn(actor, 'advisor');
   } catch (error) {
     return errorResponse(error);
   }

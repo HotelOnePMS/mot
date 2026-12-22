@@ -196,7 +196,7 @@ function Section({ id, title, description, done, children }: { id: string; title
   );
 }
 
-function GuestAuth({ onDone, form, setForm }: { onDone: () => void; form: GuestForm; setForm: React.Dispatch<React.SetStateAction<GuestForm>> }) {
+function GuestAuth({ onDone, form, setForm, demoHotel }: { onDone: () => void; form: GuestForm; setForm: React.Dispatch<React.SetStateAction<GuestForm>>; demoHotel?: boolean }) {
   const [mode, setMode] = React.useState<'register' | 'signin'>('register');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -239,7 +239,7 @@ function GuestAuth({ onDone, form, setForm }: { onDone: () => void; form: GuestF
           { value: 'signin', label: 'I have an account' },
         ]}
       />
-      {mode === 'register' && <PublicDemoNote className="mt-4" />}
+      {mode === 'register' && <PublicDemoNote className="mt-4" demoHotel={demoHotel} />}
       <form onSubmit={submit} className="mt-5 space-y-4" aria-describedby={error ? 'auth-error' : undefined}>
         <AnimatePresence initial={false} mode="popLayout">
           {mode === 'register' && (
@@ -628,7 +628,7 @@ function Checkout() {
                       Add your details to finish booking. It takes a few seconds.
                     </Callout>
                   )}
-                  <GuestAuth form={guestForm} setForm={setGuestForm} onDone={() => setTimeout(() => confirmRef.current?.focus(), 100)} />
+                  <GuestAuth demoHotel={isDemo} form={guestForm} setForm={setGuestForm} onDone={() => setTimeout(() => confirmRef.current?.focus(), 100)} />
                 </>
               )}
             </Section>

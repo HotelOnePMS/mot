@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import type { AgentEvent } from '@/lib/agent/blocks';
-import { requireStaff } from '@/server/authz';
+import { assertPropertyAccess, requireStaff } from '@/server/authz';
+import { consumeAiTurn } from '@/server/ai-limits';
 import { runAgent } from '@/server/agent/engine';
 import { DomainError } from '@/server/errors';
 import { handleRoute, parseJson } from '@/server/http';
@@ -38,6 +39,9 @@ const schema = z.object({
 export const POST = handleRoute(async (request: NextRequest) => {
   const actor = await requireStaff('agent.use');
   const body = await parseJson(request, schema);
+  // Each command calls a paid model: limit turns per person and per hotel (src/server/ai-limits.ts).
+  assertPropertyAccess(actor, body.propertyId);
+  await consumeAiTurn(actor, 'agent', body.propertyId);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({

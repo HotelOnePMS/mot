@@ -54,10 +54,26 @@ async function wipe() {
   await prisma.user.deleteMany({});
 }
 
+/**
+ * Outside production the seed wipes the database first. That's only safe on a database on this machine (or a
+ * container next to it): one wrong DATABASE_URL on a laptop would otherwise erase a hosted one, live guests included.
+ */
+function localDatabase() {
+  try {
+    const host = new URL(process.env.DATABASE_URL || '').hostname.toLowerCase();
+    return ['localhost', '127.0.0.1', '::1', '[::1]', 'postgres', 'db', 'database', 'host.docker.internal'].includes(host);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   // Builds on Vercel count as production even if NODE_ENV isn't set yet: never wipe there.
   const isProduction = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
-  const allowWipe = process.env.ALLOW_SEED_WIPE === 'true' || !isProduction;
+  const allowWipe = process.env.ALLOW_SEED_WIPE === 'true' || (!isProduction && localDatabase());
+  if (!isProduction && !allowWipe) {
+    console.log('Seed: not wiping, because DATABASE_URL points at a remote database. Set ALLOW_SEED_WIPE=true to wipe it anyway.');
+  }
   if (allowWipe) await wipe();
   else console.log('Skipping data wipe (production without ALLOW_SEED_WIPE=true).');
 
